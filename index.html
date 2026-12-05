@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <base href="/qlcd-web/">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
+  <meta name="description" content="Ứng dụng Quản lý Công dân (QLCD) — Hỗ trợ quản lý hộ gia đình, nhân khẩu, đối tượng quản lý và quét mã QR CCCD.">
+  <meta name="theme-color" content="#428E4D">
+
+  <!-- iOS / PWA meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="QLCD">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>QLCD — Quản lý Công dân</title>
+  <link rel="manifest" href="manifest.json">
+  <script>
+    (function () {
+      try {
+        var ua = navigator.userAgent || '';
+        var isIos = /iPad|iPhone|iPod/.test(ua) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        var isStandalone = window.navigator.standalone === true ||
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+
+        if (isIos && isStandalone) {
+          document.documentElement.setAttribute('data-ios-standalone', 'true');
+        }
+
+        if (!isIos || window.__qlcdIosBackGuardInstalled) {
+          return;
+        }
+        window.__qlcdIosBackGuardInstalled = true;
+
+        // Lớp 1 (iOS Standalone PWA): Không có thanh địa chỉ hay nút Back/Forward trình duyệt.
+        // Chuyển history.pushState -> replaceState giữ history.length === 1 để WKWebView.canGoBack
+        // luôn bằng false, triệt tiêu tận gốc cử chỉ vuốt mép native của WebKit (ngăn back double
+        // kể cả trên iOS 17/18/26 khi WebKit bỏ qua touchstart.preventDefault() ở chế độ standalone)
+        // và nhường toàn quyền vuốt back 60-120fps cho Flutter CupertinoPageRoute.
+        if (isStandalone && window.history && typeof window.history.replaceState === 'function') {
+          try {
+            var nativeReplaceState = window.history.replaceState;
+            window.history.pushState = function () {
+              return nativeReplaceState.apply(window.history, arguments);
+            };
+          } catch (_) {}
+        }
+
+        // Lớp 2 (Toàn bộ iOS — cả Safari lẫn PWA): Chặn cử chỉ vuốt mép trái/phải của WebKit
+        // trong vùng 24px (phủ trọn vùng 20px của Flutter _CupertinoBackGestureDetector + biên dự phòng,
+        // vẫn nằm ngoài vùng chữ TextField >= 32px và tâm nút Back AppBar tại 28px).
+        // Flutter Web dùng Pointer Events (pointerdown/move/up) không bị chặn bởi touchstart.preventDefault(),
+        // nên vuốt back Cupertino, nút bấm, scroll dọc, pinch-zoom (touches.length > 1) và ô nhập liệu vẫn bình thường.
+        var EDGE_SWIPE_GUARD_PX = 24;
+        document.addEventListener('touchstart', function (event) {
+          if (!event.cancelable || !event.touches || event.touches.length !== 1) {
+            return;
+          }
+          var target = (typeof event.composedPath === 'function' && event.composedPath()[0]) || event.target;
+          var el = target && target.nodeType === 1 ? target : (target && target.parentElement);
+          if (el) {
+            var tag = el.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) {
+              return;
+            }
+          }
+          var touchX = event.touches[0].clientX;
+          if (typeof touchX !== 'number' || isNaN(touchX)) {
+            return;
+          }
+          var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+          if (touchX <= EDGE_SWIPE_GUARD_PX ||
+              (viewportWidth > 0 && touchX >= viewportWidth - EDGE_SWIPE_GUARD_PX)) {
+            event.preventDefault();
+          }
+        }, { passive: false, capture: true });
+      } catch (_) {}
+    })();
+  </script>
+  <script>
+    // Android Web Back-Camera Selector Guard (chỉ kích hoạt trên trình duyệt Android;
+    // hoàn toàn bỏ qua iOS Safari/PWA và Desktop).
+    //
+    // Khắc phục lỗi kinh điển trên Chrome Android (đặc biệt các máy Samsung nhiều camera như
+    // Galaxy Note20 Ultra / S-series): `getUserMedia({ video: { facingMode: 'environment' } })`
+    // mở nhầm ống kính góc siêu rộng fixed-focus (`camera2 2, facing back`, không có Autofocus)
+    // thay vì ống kính chính có Autofocus (`camera2 0, facing back`), khiến quét QR CCCD bị mờ
+    // khi đưa gần và quá nhỏ khi đưa xa.
+    (function () {
+      try {
+        var ua = navigator.userAgent || '';
+        var isAndroid = /Android/i.test(ua);
+        if (!isAndroid || window.__qlcdAndroidCameraGuardInstalled) {
+          return;
+        }
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          return;
+        }
+        window.__qlcdAndroidCameraGuardInstalled = true;
+
+        // Đảm bảo mọi thẻ <video> gắn MediaStream (camera preview từ mobile_scanner_web)
+        // luôn có muted/playsInline/autoplay trước khi gọi play() để Chrome Android không
+        // chặn autoplay hoặc tạm dừng video khi HtmlElementView gắn vào DOM sau nút Back.
+        if (window.HTMLVideoElement && window.HTMLVideoElement.prototype &&
+            typeof window.HTMLVideoElement.prototype.play === 'function') {
+          var nativeVideoPlay = window.HTMLVideoElement.prototype.play;
+          window.HTMLVideoElement.prototype.play = function () {
+            try {
+              if (this && this.srcObject) {
+                this.muted = true;
+                this.playsInline = true;
+                this.autoplay = true;
+                this.setAttribute('playsinline', '');
+                this.setAttribute('muted', '');
+              }
+            } catch (_) {}
+            return nativeVideoPlay.apply(this, arguments);
+          };
+        }
+
+        var nativeGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        var state = {
+          backCameras: [],
+          preferredDeviceId: null,
+          manualDeviceId: null,
+          activeDeviceId: null,
+          activeLabel: '',
+          activeHasAutofocus: false,
+          activeTrack: null
+        };
+
+        function sleep(ms) {
+          return new Promise(function (resolve) { setTimeout(resolve, ms); });
+        }
+
+        function stopStream(stream) {
+          try {
+            if (!stream || typeof stream.getTracks !== 'function') return;
+            var tracks = stream.getTracks();
+            for (var i = 0; i < tracks.length; i++) {
+              try { tracks[i].stop(); } catch (_) {}
+            }
+          } catch (_) {}
+        }
+
+        function isEnvironmentRequest(video) {
+          if (!video || typeof video !== 'object') return false;
+          if (video.deviceId) return false;
+          var fm = video.facingMode;
+          if (!fm) return false;
+          if (typeof fm === 'string') return fm === 'environment';
+          if (typeof fm === 'object') {
+            return fm.exact === 'environment' || fm.ideal === 'environment';
+          }
+          return false;
+        }
+
+        function hasAutofocus(track) {
+          try {
+            if (!track || typeof track.getCapabilities !== 'function') return false;
+            var caps = track.getCapabilities();
+            if (!caps || !Array.isArray(caps.focusMode)) return false;
+            return caps.focusMode.indexOf('continuous') !== -1 ||
+              caps.focusMode.indexOf('single-shot') !== -1;
+          } catch (_) {
+            return false;
+          }
+        }
+
+        function isMainCameraZeroLabel(label) {
+          return /\bcamera2?\s+0\b/i.test(label || '');
+        }
+
+        function isBackCameraLabel(label) {
+          var lower = (label || '').toLowerCase();
+          if (!lower) return false;
+          if (/\bfront\b|\buser\b|selfie/.test(lower)) return false;
+          return /\bback\b|\brear\b|environment/.test(lower);
+        }
+
+        function scoreBackCameraLabel(label) {
+          var lower = (label || '').toLowerCase();
+          var score = 0;
+          if (/\bcamera2?\s+0\b/.test(lower)) score += 100;
+          if (/\bmain\b|\bprimary\b|\bstandard\b/.test(lower)) score += 60;
+          if (/ultra|0\.5x|\bcamera2?\s+2\b|\btele\b|\bdepth\b|\btof\b/.test(lower)) score -= 50;
+          if (/\bmacro\b/.test(lower)) score -= 10;
+          return score;
+        }
+
+        function listBackCameras() {
+          if (typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+            return Promise.resolve([]);
+          }
+          return navigator.mediaDevices.enumerateDevices().then(function (devices) {
+            var backs = [];
+            for (var i = 0; i < devices.length; i++) {
+              var d = devices[i];
+              if (d && d.kind === 'videoinput' && d.deviceId && isBackCameraLabel(d.label)) {
+                backs.push({
+                  deviceId: d.deviceId,
+                  label: d.label || '',
+                  score: scoreBackCameraLabel(d.label)
+                });
+              }
+            }
+            backs.sort(function (a, b) {
+              return b.score - a.score;
+            });
+            state.backCameras = backs;
+            return backs;
+          }).catch(function () {
+            return state.backCameras || [];
+          });
+        }
+
+        function cloneVideoWithDeviceId(origVideo, deviceId, resolutionOverride) {
+          var next = {};
+          if (origVideo && typeof origVideo === 'object') {
+            var keys = Object.keys(origVideo);
+            for (var i = 0; i < keys.length; i++) {
+              var k = keys[i];
+              if (k === 'facingMode' || k === 'deviceId') continue;
+              next[k] = origVideo[k];
+            }
+          }
+          next.deviceId = { exact: deviceId };
+          if (resolutionOverride === 'hd') {
+            next.width = { ideal: 1920 };
+            next.height = { ideal: 1080 };
+          } else if (resolutionOverride === 'none') {
+            delete next.width;
+            delete next.height;
+          }
+          return next;
+        }
+
+        function openDeviceWithFallback(origConstraints, deviceId) {
+          var baseAudio = origConstraints.audio || false;
+          var primaryConstraints = {
+            audio: baseAudio,
+            video: cloneVideoWithDeviceId(origConstraints.video, deviceId, null)
+          };
+          return nativeGetUserMedia(primaryConstraints).catch(function () {
+            // Chờ ngắn và thử lại đúng độ phân giải mục tiêu 1 lần phòng trường hợp HAL
+            // Samsung vừa đóng camera xung đột (vd: device 2 <-> device 0) chưa giải phóng kịp.
+            return sleep(140).then(function () {
+              return nativeGetUserMedia(primaryConstraints);
+            });
+          }).catch(function () {
+            return nativeGetUserMedia({
+              audio: baseAudio,
+              video: cloneVideoWithDeviceId(origConstraints.video, deviceId, 'hd')
+            }).catch(function () {
+              return nativeGetUserMedia({
+                audio: baseAudio,
+                video: cloneVideoWithDeviceId(origConstraints.video, deviceId, 'none')
+              });
+            });
+          });
+        }
+
+        function recordActiveStream(stream) {
+          try {
+            var track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+            if (!track) return stream;
+            var settings = typeof track.getSettings === 'function' ? track.getSettings() : {};
+            state.activeTrack = track;
+            state.activeDeviceId = settings.deviceId || state.activeDeviceId;
+            state.activeLabel = track.label || '';
+            state.activeHasAutofocus = hasAutofocus(track);
+          } catch (_) {}
+          return stream;
+        }
+
+        function openAndProbeCandidates(origConstraints, candidates, excludeId) {
+          var filtered = [];
+          for (var i = 0; i < candidates.length; i++) {
+            if (candidates[i].deviceId && candidates[i].deviceId !== excludeId) {
+              filtered.push(candidates[i]);
+            }
+          }
+          var index = 0;
+          function tryNext() {
+            if (index >= filtered.length) {
+              return Promise.resolve(null);
+            }
+            var candidate = filtered[index++];
+            return openDeviceWithFallback(origConstraints, candidate.deviceId).then(function (candStream) {
+              var candTrack = candStream.getVideoTracks()[0];
+              if (candTrack && hasAutofocus(candTrack)) {
+                state.preferredDeviceId = candidate.deviceId;
+                return recordActiveStream(candStream);
+              }
+              // Ống kính này cũng không có autofocus -> đóng và thử ống kính sau tiếp theo
+              stopStream(candStream);
+              return sleep(100).then(tryNext);
+            }).catch(function () {
+              return sleep(80).then(tryNext);
+            });
+          }
+          return tryNext();
+        }
+
+        navigator.mediaDevices.getUserMedia = function (constraints) {
+          if (!constraints || !isEnvironmentRequest(constraints.video)) {
+            return nativeGetUserMedia(constraints);
+          }
+
+          // 1. Người dùng chủ động chọn ống kính qua nút "Đổi ống kính"
+          if (state.manualDeviceId) {
+            var manualId = state.manualDeviceId;
+            return sleep(120).then(listBackCameras).then(function () {
+              return openDeviceWithFallback(constraints, manualId)
+                .then(recordActiveStream)
+                .catch(function () {
+                  state.manualDeviceId = null;
+                  return nativeGetUserMedia(constraints).then(recordActiveStream);
+                });
+            });
+          }
+
+          // 2. Đã cache sẵn ống kính chính có Autofocus trong phiên -> mở thẳng không nháy camera phụ
+          if (state.preferredDeviceId) {
+            var prefId = state.preferredDeviceId;
+            return listBackCameras().then(function () {
+              return openDeviceWithFallback(constraints, prefId)
+                .then(recordActiveStream)
+                .catch(function () {
+                  state.preferredDeviceId = null;
+                  return navigator.mediaDevices.getUserMedia(constraints);
+                });
+            });
+          }
+
+          // 3. Nếu đã có quyền camera từ trước (label hiện sẵn), ưu tiên mở thẳng camera2 0
+          return listBackCameras().then(function (preBacks) {
+            if (preBacks.length > 0 && isMainCameraZeroLabel(preBacks[0].label)) {
+              var mainZeroId = preBacks[0].deviceId;
+              return openDeviceWithFallback(constraints, mainZeroId).then(function (zeroStream) {
+                var zeroTrack = zeroStream.getVideoTracks()[0];
+                if (zeroTrack && hasAutofocus(zeroTrack)) {
+                  state.preferredDeviceId = mainZeroId;
+                  return recordActiveStream(zeroStream);
+                }
+                stopStream(zeroStream);
+                return sleep(100).then(function () {
+                  return openAndProbeCandidates(constraints, preBacks, mainZeroId).then(function (alt) {
+                    if (alt) return alt;
+                    // Nếu không có ống kính nào báo focusMode, vẫn ưu tiên camera2 0 hơn camera mặc định.
+                    return openDeviceWithFallback(constraints, mainZeroId)
+                      .then(recordActiveStream)
+                      .catch(function () {
+                        return nativeGetUserMedia(constraints).then(recordActiveStream);
+                      });
+                  });
+                });
+              }).catch(function () {
+                return nativeGetUserMedia(constraints).then(recordActiveStream);
+              });
+            }
+
+            // 4. Lần mở đầu tiên (hoặc chưa rõ nhãn): gọi nativeGetUserMedia để xin quyền,
+            // sau đó kiểm tra xem Chrome có mở nhầm camera fixed-focus (như camera2 2) hay không.
+            return nativeGetUserMedia(constraints).then(function (initialStream) {
+              var initialTrack = initialStream.getVideoTracks()[0];
+              var initialAf = hasAutofocus(initialTrack);
+              var initialSettings = initialTrack && typeof initialTrack.getSettings === 'function'
+                ? initialTrack.getSettings()
+                : {};
+              var initialId = initialSettings.deviceId || null;
+
+              return listBackCameras().then(function (backs) {
+                var hasBetterCameraZero = backs.length > 0 &&
+                  isMainCameraZeroLabel(backs[0].label) &&
+                  backs[0].deviceId !== initialId;
+
+                if (initialAf && !hasBetterCameraZero) {
+                  if (initialId) state.preferredDeviceId = initialId;
+                  return recordActiveStream(initialStream);
+                }
+
+                if (backs.length <= 1) {
+                  return recordActiveStream(initialStream);
+                }
+
+                // Đóng sạch ống kính fixed-focus (vd: Samsung device 2 xung đột HAL với device 0)
+                // trước khi mở ống kính chính có Autofocus.
+                stopStream(initialStream);
+                return sleep(100).then(function () {
+                  return openAndProbeCandidates(constraints, backs, initialId).then(function (betterStream) {
+                    if (betterStream) {
+                      return betterStream;
+                    }
+                    // Fallback an toàn: nếu có camera2 0 vẫn ưu tiên hơn camera2 2 fixed-focus
+                    var fallbackId = hasBetterCameraZero ? backs[0].deviceId : initialId;
+                    if (fallbackId) {
+                      return openDeviceWithFallback(constraints, fallbackId).then(recordActiveStream);
+                    }
+                    return nativeGetUserMedia(constraints).then(recordActiveStream);
+                  });
+                });
+              });
+            });
+          });
+        };
+
+        window.__qlcdAndroidCameraGuard = {
+          getActiveTrack: function () {
+            if (state.activeTrack && state.activeTrack.readyState === 'live') {
+              return state.activeTrack;
+            }
+            return null;
+          },
+          getStatus: function () {
+            var backs = state.backCameras || [];
+            var activeIndex = -1;
+            for (var i = 0; i < backs.length; i++) {
+              if (backs[i].deviceId === state.activeDeviceId) {
+                activeIndex = i;
+                break;
+              }
+            }
+            return {
+              backCameraCount: backs.length,
+              activeIndex: activeIndex,
+              activeDeviceId: state.activeDeviceId || '',
+              activeLabel: state.activeLabel || '',
+              hasAutofocus: !!state.activeHasAutofocus
+            };
+          },
+          cycleBackCamera: function () {
+            var backs = state.backCameras || [];
+            if (backs.length < 2) {
+              return null;
+            }
+            var currentIndex = -1;
+            for (var i = 0; i < backs.length; i++) {
+              if (backs[i].deviceId === state.activeDeviceId) {
+                currentIndex = i;
+                break;
+              }
+            }
+            var nextIndex = (currentIndex + 1) % backs.length;
+            var nextCam = backs[nextIndex];
+            state.manualDeviceId = nextCam.deviceId;
+            return {
+              index: nextIndex,
+              total: backs.length,
+              deviceId: nextCam.deviceId,
+              label: nextCam.label || ''
+            };
+          }
+        };
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #428E4D;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    /* Trên iOS Standalone PWA (viewport-fit=cover + black-translucent),
+       height: 100% bị thiếu phần chiều cao safe-area-inset-top (~59px trên Dynamic Island)
+       gây hở viền đáy (chin gap). Dùng 100vh để phủ trọn 100% màn hình thực mà không bị
+       thu hẹp/kẹt viewport khi mở bàn phím ảo (như 100dvh trên WebKit). */
+    @media all and (display-mode: standalone) {
+      html, body {
+        height: 100vh;
+      }
+    }
+
+    #qlcd-ios-top-edge {
+      display: none;
+    }
+
+    /* Trên iOS 26+ Standalone PWA, cung cấp phần tử DOM position: fixed thật
+       tại top: 0 (height >= 6px khi có safe-area-inset-top > 0, full width, màu nền đặc
+       đồng bộ qua WebSystemUiSync) để WebKit PageColorSampler nhận diện fixedContainerEdges.top
+       thay vì giữ lớp blur mềm tràn sâu xuống AppBar; tự thu về 0px ở iPhone landscape
+       khi không còn status bar (safe-area-inset-top == 0). */
+    html[data-ios-standalone="true"] #qlcd-ios-top-edge {
+      display: block;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: min(env(safe-area-inset-top, 0px), 8px);
+      background-color: #428E4D;
+      z-index: 2147483647;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="qlcd-ios-top-edge" aria-hidden="true"></div>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

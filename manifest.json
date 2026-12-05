@@ -1,0 +1,35 @@
+{
+    "name": "QLCD — Quản lý Công dân",
+    "short_name": "QLCD",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#428E4D",
+    "theme_color": "#428E4D",
+    "description": "Ứng dụng Quản lý Công dân (QLCD) — Hỗ trợ quản lý hộ gia đình, nhân khẩu, đối tượng quản lý và quét mã QR CCCD.",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
